@@ -5,20 +5,31 @@ namespace Freshbitsweb\LaravelLogEnhancer;
 class RequestDataProcessor
 {
     /**
-     * Adds additional request data to the log message.
+     * Sensitive key substrings that MUST always be redacted before writing to logs (KVKK / PCI-DSS).
+     */
+    private const SENSITIVE_KEYS = [
+        'password', 'pass', 'repass', 'passwd', 'secret', 'token', 'api_key', 'apikey',
+        'authorization', 'cookie', 'set-cookie', 'x-csrf-token', 'x-xsrf-token', 'x-api-key',
+        'card', 'cvv', 'cvc', 'pan', 'iban', 'tc_kimlik', 'tckn', 'identity',
+        'phone', 'telefon', 'tel', 'gsm', 'mobile', 'email', 'eposta', 'address', 'adres',
+    ];
+
+    /**
+     * Adds additional request data to the log message with recursive PII/secret redaction.
      */
     public function __invoke($record)
     {
         if (config('laravel_log_enhancer.log_input_data')) {
-            $record['extra']['inputs'] = request()->except(config('laravel_log_enhancer.ignore_input_fields'));
+            $inputs = request()->except(config('laravel_log_enhancer.ignore_input_fields', []));
+            $record['extra']['inputs'] = self::redactSensitiveData($inputs);
         }
 
         if (config('laravel_log_enhancer.log_request_headers')) {
-            $record['extra']['headers'] = request()->header();
+            $record['extra']['headers'] = self::redactSensitiveData(request()->header());
         }
 
         if (config('laravel_log_enhancer.log_session_data')) {
-            $record['extra']['session'] = session()->all();
+            $record['extra']['session'] = self::redactSensitiveData(session()->all());
         }
 
         if (config('laravel_log_enhancer.log_git_data')) {
@@ -35,6 +46,37 @@ class RequestDataProcessor
         }
 
         return $record;
+    }
+
+    /**
+     * Recursively masks secrets, credentials, payment PANs, and KVKK PII fields.
+     */
+    public static function redactSensitiveData(mixed $data, int $depth = 0): mixed
+    {
+        if ($depth > 8) {
+            return '[TRUNCATED]';
+        }
+        if (is_array($data)) {
+            $out = [];
+            foreach ($data as $k => $v) {
+                $keyLower = strtolower((string) $k);
+                $isSensitive = false;
+                foreach (self::SENSITIVE_KEYS as $needle) {
+                    if (str_contains($keyLower, $needle)) {
+                        $isSensitive = true;
+                        break;
+                    }
+                }
+                $out[$k] = $isSensitive ? '[REDACTED]' : self::redactSensitiveData($v, $depth + 1);
+            }
+            return $out;
+        }
+        if (is_string($data)) {
+            // Redact Bearer tokens or 13-19 digit PAN-like sequences embedded in free text
+            $data = preg_replace('/Bearer\s+[A-Za-z0-9\-._~+\/]+=*/i', 'Bearer [REDACTED]', $data) ?? $data;
+            $data = preg_replace('/\b(?:\d[ -]*?){13,19}\b/', '[REDACTED-PAN]', $data) ?? $data;
+        }
+        return $data;
     }
 
     public function getGitDetails()

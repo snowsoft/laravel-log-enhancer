@@ -1,0 +1,38 @@
+name: CI & Security Lint
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+    branches: [ master, main ]
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-pii-test:
+    name: PHP 8.5 Lint & PII Redaction Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.5"
+      - name: Lint PHP files
+        run: find src -name "*.php" -print0 | xargs -0 -n1 php -l
+      - name: Verify PII & Secret Redaction
+        run: |
+          php -r '
+            require "src/RequestDataProcessor.php";
+            $out = Freshbitsweb\LaravelLogEnhancer\RequestDataProcessor::redactSensitiveData([
+              "authorization" => ["Bearer secret-jwt"],
+              "cookie" => ["laravel_session=abc"],
+              "user" => ["password" => "p@ss", "telefon" => "05551234567", "safe" => "ok"]
+            ]);
+            assert($out["authorization"] === "[REDACTED]");
+            assert($out["cookie"] === "[REDACTED]");
+            assert($out["user"]["password"] === "[REDACTED]");
+            assert($out["user"]["telefon"] === "[REDACTED]");
+            assert($out["user"]["safe"] === "ok");
+            echo "PII_REDACTION_OK\n";
+          '
