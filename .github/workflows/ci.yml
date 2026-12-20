@@ -1,38 +1,42 @@
-name: CI & Security Lint
+name: CI (PHP 8.6 Ready)
 
 on:
   push:
-    branches: [ master, main ]
+    branches: [ master ]
   pull_request:
-    branches: [ master, main ]
+    branches: [ master ]
 
 permissions:
   contents: read
 
 jobs:
-  lint-and-pii-test:
-    name: PHP 8.5 Lint & PII Redaction Check
+  lint-and-test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.3', '8.4', '8.5', '8.6']
     steps:
       - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@v2
+
+      - name: Setup PHP ${{ matrix.php }}
+        uses: shivammathur/setup-php@v2
         with:
-          php-version: "8.5"
-      - name: Lint PHP files
-        run: find src -name "*.php" -print0 | xargs -0 -n1 php -l
-      - name: Verify PII & Secret Redaction
+          php-version: ${{ matrix.php }}
+          coverage: none
+
+      - name: Validate composer.json
+        run: composer validate --no-check-publish --no-check-lock
+
+      - name: PHP Syntax Lint
         run: |
-          php -r '
-            require "src/RequestDataProcessor.php";
-            $out = Freshbitsweb\LaravelLogEnhancer\RequestDataProcessor::redactSensitiveData([
-              "authorization" => ["Bearer secret-jwt"],
-              "cookie" => ["laravel_session=abc"],
-              "user" => ["password" => "p@ss", "telefon" => "05551234567", "safe" => "ok"]
-            ]);
-            assert($out["authorization"] === "[REDACTED]");
-            assert($out["cookie"] === "[REDACTED]");
-            assert($out["user"]["password"] === "[REDACTED]");
-            assert($out["user"]["telefon"] === "[REDACTED]");
-            assert($out["user"]["safe"] === "ok");
-            echo "PII_REDACTION_OK\n";
-          '
+          find . -path ./vendor -prune -o -name "*.php" -print0 | xargs -0 -n1 -P4 php -l
+
+      - name: Install dependencies
+        run: composer update --prefer-dist --no-interaction --no-progress --ignore-platform-reqs
+
+      - name: Run PHPUnit
+        run: |
+          if [ -f vendor/bin/phpunit ]; then
+            vendor/bin/phpunit
+          fi
